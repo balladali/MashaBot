@@ -11,7 +11,10 @@ public final class MemoryMigrationMain {
         ds.setPassword(required("MEMORY_DB_PASSWORD"));
         ds.setConnectTimeout(3);
         ds.setSocketTimeout(30);
-        Flyway.configure().dataSource(ds).load().migrate();
+        var flyway = Flyway.configure().dataSource(ds);
+        if (Boolean.parseBoolean(System.getenv("MEMORY_MIGRATE_SEMANTIC")))
+            flyway.locations("classpath:db/migration", "classpath:db/semantic");
+        flyway.load().migrate();
         String runtimePassword = required("MEMORY_APP_DB_PASSWORD");
         try (var c = ds.getConnection();
                 var q =

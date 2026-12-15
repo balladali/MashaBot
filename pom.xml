@@ -113,6 +113,41 @@
 		</dependency>
 	</dependencies>
 
+	<profiles>
+		<profile>
+			<id>semantic</id>
+			<dependencies>
+				<dependency>
+					<groupId>com.microsoft.onnxruntime</groupId>
+					<artifactId>onnxruntime</artifactId>
+					<version>1.22.0</version>
+				</dependency>
+				<dependency>
+					<groupId>ai.djl.huggingface</groupId>
+					<artifactId>tokenizers</artifactId>
+					<version>0.34.0</version>
+				</dependency>
+			</dependencies>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>org.codehaus.mojo</groupId>
+						<artifactId>build-helper-maven-plugin</artifactId>
+						<version>3.6.1</version>
+						<executions>
+							<execution>
+								<id>local-e5</id>
+								<phase>generate-sources</phase>
+								<goals><goal>add-source</goal></goals>
+								<configuration><sources><source>src/semantic/java</source></sources></configuration>
+							</execution>
+						</executions>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
+	</profiles>
+
 	<build>
 		<plugins>
 			<plugin>
