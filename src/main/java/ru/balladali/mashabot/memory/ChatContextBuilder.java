@@ -23,27 +23,40 @@ public class ChatContextBuilder {
     }
 
     public List<ChatGptClient.ChatMessage> build(Message current) {
+        return buildWithIds(current).messages();
+    }
+
+    public record WorkingContext(
+            List<ChatGptClient.ChatMessage> messages, Set<Long> messageIds, int currentIndex) {
+        /** A delayed update can have newer rows in recent(). Keep the actual request last. */
+        public List<ChatGptClient.ChatMessage> forRecall() {
+            if (currentIndex == messages.size() - 1) return messages;
+            var ordered = new ArrayList<>(messages);
+            ordered.add(ordered.remove(currentIndex));
+            return List.copyOf(ordered);
+        }
+    }
+
+    public WorkingContext buildWithIds(Message current) {
         var now = ChatMessage.from(current, false);
         Map<Long, ChatMessage> selected = new LinkedHashMap<>();
         selected.put(now.messageId(), now);
         try {
-            Long parent = now.replyId();
-            Set<Long> visited = new HashSet<>();
-            visited.add(now.messageId());
-            for (int i = 0;
-                    parent != null && i < p.getContext().getReplyDepth() && visited.add(parent);
-                    i++) {
-                var found = memory.find(now.chatId(), parent).orElse(null);
-                if (found == null
-                        && current.getReplyToMessage() != null
-                        && current.getReplyToMessage().getMessageId().longValue() == parent
-                        && Objects.equals(
-                                current.getChatId(), current.getReplyToMessage().getChatId()))
-                    found = ChatMessage.from(current.getReplyToMessage(), false);
-                if (found == null) break;
-                selected.put(found.messageId(), found);
-                parent = found.replyId();
-            }
+            ReplyChain.append(
+                    now,
+                    p.getContext().getReplyDepth(),
+                    selected,
+                    parent -> {
+                        var found = memory.find(now.chatId(), parent).orElse(null);
+                        if (found == null
+                                && current.getReplyToMessage() != null
+                                && current.getReplyToMessage().getMessageId().longValue() == parent
+                                && Objects.equals(
+                                        current.getChatId(),
+                                        current.getReplyToMessage().getChatId()))
+                            found = ChatMessage.from(current.getReplyToMessage(), false);
+                        return found;
+                    });
             for (var item :
                     memory.recent(now.chatId(), now.threadId(), p.getContext().getRecentLimit()))
                 selected.putIfAbsent(item.messageId(), item);
@@ -83,16 +96,29 @@ public class ChatContextBuilder {
                 remaining = 0;
             }
         }
+        var request = kept.getFirst();
         kept.sort(
                 Comparator.comparing(ChatMessage::date).thenComparingLong(ChatMessage::messageId));
-        return kept.stream()
-                .map(
-                        x ->
-                                new ChatGptClient.ChatMessage(
-                                        x.direction().equals("OUTGOING") ? "assistant" : "user",
-                                        x.direction().equals("OUTGOING")
-                                                ? MemoryResponseFormat.answerText(x.text() == null ? "[" + x.type() + "]" : x.text())
-                                                : x.formatted()))
-                .toList();
+        var messages =
+                kept.stream()
+                        .map(
+                                x ->
+                                        new ChatGptClient.ChatMessage(
+                                                x.direction().equals("OUTGOING")
+                                                        ? "assistant"
+                                                        : "user",
+                                                x.direction().equals("OUTGOING")
+                                                        ? MemoryResponseFormat.answerText(
+                                                                x.text() == null
+                                                                        ? "[" + x.type() + "]"
+                                                                        : x.text())
+                                                        : x.formatted()))
+                        .toList();
+        return new WorkingContext(
+                messages,
+                kept.stream()
+                        .map(ChatMessage::messageId)
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet()),
+                kept.indexOf(request));
     }
 }

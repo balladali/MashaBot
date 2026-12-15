@@ -15,12 +15,14 @@ public class ChatMemoryService {
         this.p = p;
         p.validate();
         if (p.isEnabled()) {
+            var semantic = p.getEpisodic().getSemantic();
+            boolean vectors = semantic.isEnabled() || semantic.isIndexingEnabled();
             try (var c = open();
                     var q = c.createStatement();
                     var rows =
                             q.executeQuery(
                                     "SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb FROM"
-                                        + " pg_roles WHERE rolname=current_user")) {
+                                            + " pg_roles WHERE rolname=current_user")) {
                 if (!rows.next()
                         || rows.getBoolean(1)
                         || rows.getBoolean(2)
@@ -37,17 +39,19 @@ public class ChatMemoryService {
                             q.executeQuery(
                                     "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON"
                                         + " n.oid=c.relnamespace WHERE n.nspname='public' AND"
-                                        + " c.relname IN ('chat_messages','chat_memory_settings')"
-                                        + " AND c.relrowsecurity AND c.relforcerowsecurity AND"
-                                        + " c.relowner <> (SELECT oid FROM pg_roles WHERE"
-                                        + " rolname=current_user) AND NOT EXISTS (SELECT FROM"
-                                        + " pg_auth_members WHERE member=(SELECT oid FROM pg_roles"
-                                        + " WHERE rolname=current_user))")) {
+                                        + " c.relname IN"
+                                        + " ('chat_messages','chat_memory_settings','chat_search_documents'"
+                                            + (vectors ? ",'chat_embeddings')" : ")")
+                                            + " AND c.relrowsecurity AND c.relforcerowsecurity AND"
+                                            + " c.relowner <> (SELECT oid FROM pg_roles WHERE"
+                                            + " rolname=current_user) AND NOT EXISTS (SELECT FROM"
+                                            + " pg_auth_members WHERE member=(SELECT oid FROM"
+                                            + " pg_roles WHERE rolname=current_user))")) {
                 rows.next();
-                if (rows.getInt(1) != 2)
+                if (rows.getInt(1) != (vectors ? 4 : 3))
                     throw new IllegalStateException(
                             "Memory tables require forced RLS and a separate owner; runtime role"
-                                + " must have no role memberships");
+                                    + " must have no role memberships");
             } catch (SQLException e) {
                 throw new IllegalStateException("Memory RLS validation failed", e);
             }
@@ -69,9 +73,14 @@ public class ChatMemoryService {
         return DriverManager.getConnection(p.getUrl(), props);
     }
 
-    private Connection scoped(long chat) throws SQLException {
+    Connection scoped(long chat) throws SQLException {
+        return scoped(chat, false);
+    }
+
+    Connection scoped(long chat, boolean snapshot) throws SQLException {
         Connection c = open();
         try {
+            if (snapshot) c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             c.setAutoCommit(false);
             try (var q = c.prepareStatement("SELECT set_config('app.chat_id', ?, true)")) {
                 q.setString(1, Long.toString(chat));
@@ -84,14 +93,14 @@ public class ChatMemoryService {
         }
     }
 
-    private void lock(Connection c, long chat) throws SQLException {
+    void lock(Connection c, long chat) throws SQLException {
         try (var q = c.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
             q.setLong(1, chat);
             q.execute();
         }
     }
 
-    private boolean capture(Connection c, long chat) throws SQLException {
+    boolean capture(Connection c, long chat) throws SQLException {
         if (!enabled() || !p.getCapture().isEnabled()) return false;
         try (var q =
                 c.prepareStatement(
@@ -130,10 +139,8 @@ public class ChatMemoryService {
     public void save(Message m, boolean outgoing) {
         if (!enabled() || m == null || !p.getCapture().isEnabled()) return;
         try {
+            // A quoted parent may predate consent or have been erased. Persist only the update.
             save(ChatMessage.from(m, outgoing));
-            if (m.getReplyToMessage() != null
-                    && Objects.equals(m.getChatId(), m.getReplyToMessage().getChatId()))
-                save(ChatMessage.from(m.getReplyToMessage(), false));
         } catch (Exception e) {
             LoggerFactory.getLogger(getClass())
                     .warn("event=memory_persistence_error type={}", e.getClass().getSimpleName());
@@ -148,6 +155,7 @@ public class ChatMemoryService {
                 c.rollback();
                 return;
             }
+            boolean index = p.allowsEpisodic(m.chatId()) && p.getEpisodic().isIndexingEnabled();
             try (var q =
                     c.prepareStatement(
                             """
@@ -158,7 +166,8 @@ sender_username=COALESCE(excluded.sender_username,chat_messages.sender_username)
 sender_display_name=COALESCE(excluded.sender_display_name,chat_messages.sender_display_name),
 edited_at=excluded.edited_at,updated_at=now()
 WHERE excluded.edited_at IS NOT NULL AND excluded.edited_at > COALESCE(chat_messages.edited_at,chat_messages.telegram_date)
-""")) {
+"""
+                                    + (index ? " RETURNING *" : ""))) {
                 Object[] values = {
                     m.chatId(),
                     m.messageId(),
@@ -175,13 +184,36 @@ WHERE excluded.edited_at IS NOT NULL AND excluded.edited_at > COALESCE(chat_mess
                     m.edited() == null ? null : Timestamp.from(m.edited())
                 };
                 for (int i = 0; i < values.length; i++) q.setObject(i + 1, values[i]);
-                q.executeUpdate();
+                if (!index) {
+                    q.executeUpdate();
+                } else {
+                    try (var changed = q.executeQuery()) {
+                        if (changed.next()) indexDocument(c, row(changed));
+                    }
+                }
             }
             c.commit();
         }
     }
 
-    private ChatMessage row(ResultSet r) throws SQLException {
+    private void indexDocument(Connection c, ChatMessage stored) throws SQLException {
+        var point = c.setSavepoint();
+        String stage = "lexical";
+        try {
+            LexicalDocument.insert(c, stored);
+            if (p.semanticIndexing(stored.chatId())) {
+                stage = "semantic";
+                point = c.setSavepoint();
+                EmbeddingIndex.enqueue(c, stored, false);
+            }
+        } catch (SQLException failure) {
+            c.rollback(point);
+            LoggerFactory.getLogger(getClass())
+                    .warn("event={}_index_error state={}", stage, failure.getSQLState());
+        }
+    }
+
+    static ChatMessage row(ResultSet r) throws SQLException {
         return new ChatMessage(
                 r.getLong("chat_id"),
                 r.getLong("message_id"),
