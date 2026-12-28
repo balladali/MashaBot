@@ -16,6 +16,9 @@ public class ProfileSummaryService {
     private static final String SUMMARY_MARKER = "## Summary @ ";
     private static final int PROFILE_COMPACT_THRESHOLD = 10;
     private static final int PROFILE_KEEP_RECENT_SUMMARIES = 2;
+    private static final String SUMMARY_RULES = "Сохрани только стабильные факты о пользователе, "
+            + "договорённости и долгоживущий контекст. Не сохраняй разовую грубость, "
+            + "перепалки, временное настроение или оценки характера. До 20 пунктов без дублей.";
 
     private final ChatGptClient chat;
     private final Path profileDir;
@@ -40,7 +43,7 @@ public class ProfileSummaryService {
 
     public String generateDialogSummary(String transcript) throws Exception {
         List<ChatGptClient.ChatMessage> summaryPrompt = new ArrayList<>();
-        summaryPrompt.add(new ChatGptClient.ChatMessage("system", "Сделай краткую долговременную выжимку диалога. Выдели только стабильные факты о пользователе, договоренности и долгоживущий контекст. Без воды, 15-20 пунктов."));
+        summaryPrompt.add(new ChatGptClient.ChatMessage("system", "Сделай выжимку диалога. " + SUMMARY_RULES));
         summaryPrompt.add(new ChatGptClient.ChatMessage("user", transcript));
         return chat.chat(summaryPrompt, 0.2, 350);
     }
@@ -84,7 +87,7 @@ public class ProfileSummaryService {
         }
 
         List<ChatGptClient.ChatMessage> prompt = new ArrayList<>();
-        prompt.add(new ChatGptClient.ChatMessage("system", "Сделай ресаммари уже существующих Summary-блоков в один новый Summary. Сохрани только стабильные факты о пользователе, договоренности и долгоживущий контекст. 15-20 пунктов, без воды и дублей."));
+        prompt.add(new ChatGptClient.ChatMessage("system", "Объедини сводки в одну. " + SUMMARY_RULES));
         prompt.add(new ChatGptClient.ChatMessage("user", oldSummaries.toString()));
 
         String merged = chat.chat(prompt, 0.2, 450);

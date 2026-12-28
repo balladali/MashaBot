@@ -34,9 +34,42 @@ class GptConversationHandlerTest {
                 false, maxTokens, 120, 20, 30, 100, memoryDir.toString());
         try (KeyedTaskExecutor summaries = new KeyedTaskExecutor("test-summary", 1, 8, 1)) {
             GptConversationHandler handler = new HandlerConfig().gptConversationHandler(chat,
-                    new MashaProperties("persona"), properties, summaries, mock(TelegramDelivery.class));
-            handler.handle(entity("Маша привет"));
-            verify(chat).chat(anyList(), eq(0.8), eq(maxTokens));
+                    new MashaProperties("persona", MashaProperties.Sass.BOLD, MashaProperties.Profanity.OFF),
+                    properties, summaries, mock(TelegramDelivery.class));
+            handler.handle(entity("Маша"));
+            verify(chat).chat(argThat(messages -> messages.getFirst().role().equals("system")
+                    && messages.getFirst().content().startsWith("persona")
+                    && messages.getFirst().content().contains("Смелее")
+                    && messages.getFirst().content().contains("Не используй мат")
+                    && messages.getLast().content().equals("Маша")), eq(0.8), eq(maxTokens));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Извини, я погорячился", "Как сварить кофе?"})
+    void calmFollowUpKeepsConflictOutOfSystemInstructions(String followUp) throws Exception {
+        var chat = mock(ChatGptClient.class);
+        when(chat.chat(anyList(), anyDouble(), anyInt())).thenReturn("Хватит хамить.", "Ответ");
+        var profiles = mock(ProfileSummaryService.class);
+        when(profiles.loadForPrompt(anyString(), anyInt())).thenReturn("", "Старая ссора");
+        var prompt = new MashaProperties("Маша", MashaProperties.Sass.BOLD,
+                MashaProperties.Profanity.CASUAL).systemPrompt();
+        try (var summaries = new KeyedTaskExecutor("test-summary", 1, 8, 1)) {
+            var handler = new GptConversationHandler(chat, prompt, 1500, 20, 30, 100,
+                    profiles, summaries, mock(TelegramDelivery.class));
+            handler.handle(entity("Маша, ты дура"));
+            handler.handle(entity("Маша, " + followUp));
+            org.mockito.ArgumentCaptor<List<ChatGptClient.ChatMessage>> requests =
+                    org.mockito.ArgumentCaptor.forClass(List.class);
+            verify(chat, times(2)).chat(requests.capture(), anyDouble(), anyInt());
+            var next = requests.getValue();
+            assertEquals(requests.getAllValues().getFirst().getFirst(), next.getFirst());
+            assertTrue(next.getFirst().content().contains("даже без извинений"));
+            assertEquals(List.of("system", "user", "user", "assistant", "user"),
+                    next.stream().map(ChatGptClient.ChatMessage::role).toList());
+            assertTrue(next.get(1).content().contains("Старая ссора"));
+            assertEquals("ты дура", next.get(2).content());
+            assertEquals(followUp, next.getLast().content());
         }
     }
 

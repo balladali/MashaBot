@@ -42,6 +42,33 @@ class ChatContextBuilderTest {
     }
 
     @Test
+    void distinguishesNamesakesAndKeepsDelayedRequestLast() throws Exception {
+        var memory = mock(ChatMemoryService.class);
+        var current = current();
+        var sender = mock(org.telegram.telegrambots.meta.api.objects.User.class);
+        when(sender.getId()).thenReturn(123456L);
+        when(sender.getFirstName()).thenReturn("Саша");
+        when(current.getFrom()).thenReturn(sender);
+        when(current.getReplyToMessage()).thenReturn(null);
+        when(memory.recent(1, null, 30)).thenReturn(List.of(
+                named(1, 123456L), named(2, 789L), named(4, 789L)));
+        var messages = new ChatContextBuilder(memory, new MemoryProperties())
+                .buildWithIds(current).forRecall();
+        assertEquals(4, messages.size());
+        assertTrue(messages.getFirst().content().startsWith("[собеседник]"));
+        assertFalse(messages.get(1).content().contains("[собеседник]"));
+        assertFalse(messages.get(2).content().contains("[собеседник]"));
+        assertTrue(messages.getLast().content().startsWith("[собеседник]"));
+        assertTrue(messages.getLast().content().contains("message=3,"));
+        assertFalse(messages.toString().contains("123456"));
+    }
+
+    private ChatMessage named(long id, long author) {
+        return new ChatMessage(1, id, null, author, null, "Саша", false, "INCOMING",
+                null, "TEXT", "Привет", Instant.ofEpochSecond(id), null);
+    }
+
+    @Test
     void chainDeduplicatedSortedAndChatScoped() throws Exception {
         var memory = mock(ChatMemoryService.class);
         when(memory.find(1, 2)).thenReturn(Optional.of(item(2, 1L, "parent")));
