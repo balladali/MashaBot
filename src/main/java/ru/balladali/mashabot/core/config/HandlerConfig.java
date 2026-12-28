@@ -44,7 +44,7 @@ public class HandlerConfig {
                                                        @Qualifier("summaryExecutor") KeyedTaskExecutor summaries, TelegramDelivery delivery) {
         return new GptConversationHandler(
                 client,
-                mashaProperties.persona(),
+                mashaProperties.systemPrompt(),
                 chatGptProperties.maxTokens(),
                 chatGptProperties.memoryMessages(),
                 chatGptProperties.memoryTtlMinutes(),

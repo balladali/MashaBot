@@ -37,6 +37,12 @@ public class ChatContextBuilder {
         }
     }
 
+    private static String incoming(ChatMessage item, ChatMessage now) {
+        boolean sameAuthor = !now.bot() && !item.bot() && now.userId() != null
+                && now.userId().equals(item.userId());
+        return (sameAuthor ? "[собеседник] " : "") + item.formatted();
+    }
+
     public WorkingContext buildWithIds(Message current) {
         var now = ChatMessage.from(current, false);
         Map<Long, ChatMessage> selected = new LinkedHashMap<>();
@@ -68,7 +74,7 @@ public class ChatContextBuilder {
         int remaining = p.getContext().getMaxCharacters();
         for (var item : selected.values()) {
             if (kept.size() >= p.getContext().getMaxMessages()) break;
-            int size = item.formatted().length();
+            int size = incoming(item, now).length();
             if (size <= remaining) {
                 kept.add(item);
                 remaining -= size;
@@ -112,7 +118,7 @@ public class ChatContextBuilder {
                                                                 x.text() == null
                                                                         ? "[" + x.type() + "]"
                                                                         : x.text())
-                                                        : x.formatted()))
+                                                        : incoming(x, now)))
                         .toList();
         return new WorkingContext(
                 messages,
